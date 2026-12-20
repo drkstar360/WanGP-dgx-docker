@@ -20,7 +20,7 @@ import sys
 import torch
 
 GB, MB = 2 ** 30, 2 ** 20
-_LIBRARIES = {("win32", "amd64"): "ram_alloc_win_amd64.dll", ("linux", "x86_64"): "ram_alloc_linux_x86_64.so"}
+_LIBRARIES = {("win32", "amd64"): "ram_alloc_win_amd64.dll", ("linux", "x86_64"): "ram_alloc_linux_x86_64.so", ("linux", "aarch64"): "ram_alloc_linux_aarch64.so"}
 TORCH_VERSIONS = ((2, 6), (2, 15))  # c10::Allocator, DataPtr and SetAllocator checked identical from 2.6 to the 2.15 development branch
 STATS = ("enabled", "live", "cached", "peak", "allocations", "hits", "fresh", "trims", "fallbacks", "releases", "released_bytes", "reserved")
 _lib, _reason = None, None

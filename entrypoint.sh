@@ -111,8 +111,21 @@ if ls /dev/nvidia* >/dev/null 2>&1; then
     fi
 fi
 
+# The mmgp VRAM / RAM allocators ship prebuilt for x86_64 only: build them for this CPU (aarch64 on DGX Spark) when missing.
+PYTHON_BIN="${PYTHON:-python3}"
+ARCH=$(uname -m)
+if [ -f mmgp/allocator/build.py ] && [ ! -f "mmgp/allocator/vmm_alloc_linux_${ARCH}.so" ]; then
+    echo "🔨 Building the mmgp allocator libraries for ${ARCH}..."
+    su -p user -c "${PYTHON_BIN} -m mmgp.allocator.build" || echo "⚠️  mmgp allocator build failed: PyTorch's allocator will be used"
+fi
+# The CPU linear kernels are x86 (AVX2) only: on other CPUs, build the reader of n-gram table rows that Qwen4 / Deepy need.
+if [ "${ARCH}" != "x86_64" ] && [ -f shared/kernels/cpu_linear/rows_portable.cpp ] && [ ! -f "shared/kernels/cpu_linear/cpu_linear_rows_linux_${ARCH}.so" ]; then
+    echo "🔨 Building the n-gram table reader for ${ARCH}..."
+    su -p user -c "${PYTHON_BIN} -m shared.kernels.cpu_linear.build" || echo "⚠️  n-gram table reader build failed: Qwen4 models will not load"
+fi
+
 echo "═══════════════════════════════════════════════════════════════════════"
 echo "🚀 Starting application..."
 echo ""
 
-exec su -p user -c "python3 wgp.py --listen $*"
+exec su -p user -c "${PYTHON_BIN} wgp.py --listen $*"

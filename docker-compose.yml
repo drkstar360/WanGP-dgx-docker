@@ -1,0 +1,49 @@
+# WanGP on NVIDIA DGX Spark (GB10, linux/arm64, CUDA 13).
+#
+#   docker compose up --build        # first run: builds the image (SageAttention compiles for sm_121, ~10-20 min)
+#   open http://<spark-ip>:7860
+#
+# Needs the NVIDIA Container Toolkit (preinstalled on DGX OS). The repository is mounted on /workspace, as with
+# run-docker-cuda-deb.sh: models (ckpts/), outputs, LoRAs and settings stay in this folder on the host.
+# Extra WanGP options go in `command` (see docs/CLI.md), e.g. ["--attention", "sage", "--profile", "1"].
+
+services:
+  wangp:
+    build:
+      context: .
+      dockerfile: Dockerfile.dgx-spark
+      args:
+        CUDA_ARCHITECTURES: "12.1"      # GB10; on another GPU: its compute capability, e.g. "12.0" or "8.9"
+        INSTALL_SAGE: "1"
+        USER_UID: "${WANGP_UID:-1000}"  # owner of this folder on the host (id -u)
+    image: wangp:dgx-spark
+    platform: linux/arm64
+    container_name: wangp
+    restart: unless-stopped
+    ports:
+      - "${WANGP_PORT:-7860}:7860"
+    volumes:
+      - ./:/workspace
+      - wangp-cache:/home/user/.cache     # Hugging Face, torch, numba, matplotlib caches
+      - wangp-triton:/home/user/.triton   # compiled Triton kernels for sm_121
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    stdin_open: true
+    tty: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: []
+
+volumes:
+  wangp-cache:
+  wangp-triton:

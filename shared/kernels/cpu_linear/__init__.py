@@ -39,6 +39,24 @@ def library_path():
     return Path(__file__).with_name("cpu_linear_" + ("win_amd64.dll" if os.name == "nt" else "linux_x86_64.so"))
 
 
+def _declare_rows(lib):
+    """The functions of the reader of table rows (rows.inc), in the full library and in the rows library."""
+    lib.row_table_open.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p]
+    lib.row_table_open.restype = ctypes.c_void_p
+    lib.row_table_close.argtypes = [ctypes.c_void_p]
+    lib.row_table_close.restype = None
+    lib.row_table_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64)]
+    lib.row_table_stats.restype = None
+    lib.row_table_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p]
+    lib.row_table_read.restype = ctypes.c_int
+    lib.ngram_rows_forward.argtypes = [ctypes.c_void_p]
+    lib.ngram_rows_forward.restype = ctypes.c_int
+    lib.ngram_rows_host_job.argtypes = [ctypes.c_void_p]
+    lib.ngram_rows_host_job.restype = None
+    lib.ngram_rows_prefetch.argtypes = [ctypes.c_void_p]
+    lib.ngram_rows_prefetch.restype = None
+
+
 def library():
     """The native library, or None where it is not built for this platform."""
     global _library, _attempted
@@ -55,22 +73,35 @@ def library():
             lib.gguf_moe_forward.restype = ctypes.c_int64
             lib.gguf_moe_host_job.argtypes = [ctypes.c_void_p]
             lib.gguf_moe_host_job.restype = None
-            lib.row_table_open.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p]
-            lib.row_table_open.restype = ctypes.c_void_p
-            lib.row_table_close.argtypes = [ctypes.c_void_p]
-            lib.row_table_close.restype = None
-            lib.row_table_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64)]
-            lib.row_table_stats.restype = None
-            lib.row_table_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p]
-            lib.row_table_read.restype = ctypes.c_int
-            lib.ngram_rows_forward.argtypes = [ctypes.c_void_p]
-            lib.ngram_rows_forward.restype = ctypes.c_int
-            lib.ngram_rows_host_job.argtypes = [ctypes.c_void_p]
-            lib.ngram_rows_host_job.restype = None
-            lib.ngram_rows_prefetch.argtypes = [ctypes.c_void_p]
-            lib.ngram_rows_prefetch.restype = None
+            _declare_rows(lib)
             _library = lib
     return _library
+
+
+_rows_library = None
+_rows_attempted = False
+
+
+def rows_library_path():
+    return Path(__file__).with_name(f"cpu_linear_rows_linux_{platform.machine().lower()}.so")
+
+
+def rows_library():
+    """The reader of table rows (rows.inc: n-gram embedding tables): the full library, else, on CPUs it does not run on (Linux aarch64), the
+    library of rows_portable.cpp (python -m shared.kernels.cpu_linear.build). None if neither is there. Unlike library(), it says nothing
+    about the CPU linears, which need the full library."""
+    global _rows_library, _rows_attempted
+    full = library()
+    if full is not None:
+        return full
+    if not _rows_attempted:
+        _rows_attempted = True
+        path = rows_library_path()
+        if os.name != "nt" and path.is_file():
+            lib = ctypes.CDLL(str(path))
+            _declare_rows(lib)
+            _rows_library = lib
+    return _rows_library
 
 
 def moe_stats():

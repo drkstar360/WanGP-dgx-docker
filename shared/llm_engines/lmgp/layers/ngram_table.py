@@ -29,7 +29,9 @@ class NgramJob(ctypes.Structure):
 class NgramTable:
     """path: the file; offset, rows, row_bytes: the IQ4_NL table in it; values: floats per row. multipliers, head_offsets, vocab_sizes: the hash."""
     def __init__(self, path, offset, rows, row_bytes, values, ngram_size, heads_per_ngram, multipliers, head_offsets, vocab_sizes, cache_bytes=ROW_CACHE_BYTES):
-        self.library = cpu_linear.library()
+        self.library = cpu_linear.rows_library()
+        if self.library is None:
+            raise RuntimeError(f"The n-gram table reader is not built for this CPU: python -m shared.kernels.cpu_linear.build ({cpu_linear.rows_library_path().name})")
         self.path, self.offset, self.rows, self.row_bytes = path, offset, rows, row_bytes
         # its cache of rows: base_bytes, grown up to the whole table (wanted_bytes) into the reserved RAM left on a GPU sharing the system's
         # memory and shrunk back first when reserved RAM runs short (mmgp runtime.reserved_cache, declared with its module: declare())

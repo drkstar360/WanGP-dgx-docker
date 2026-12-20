@@ -4,6 +4,7 @@ residency, and quantization handlers supply the storage formats and their kernel
 import ctypes
 import glob
 import os
+import platform
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -23,6 +24,9 @@ DEVICE_GROUPS = "device_groups" not in os.environ.get("WGP_INKLING2_DISABLE", ""
 DOORBELL = "host" not in os.environ.get("WGP_FN_DISABLE", "").split(",")  # the doorbell jobs of queue_forward, proven: the switch goes with the others at the end
 HIP = torch.version.hip is not None  # ROCm: host functions through the HIP runtime, no doorbell (shared.kernels.host_doorbell is NVIDIA-only)
 EXACT_PAIRS = "exact_pairs" not in os.environ.get("WGP_FN_DISABLE", "").split(",")  # the CPU's pairs with the GPU's arithmetic, read in their slots (ExpertFormat.exact_pairs), until proven
+# The CPU expert kernels (shared.kernels.cpu_linear / cpu_experts: AVX2) exist on x86-64 only. Elsewhere (Linux aarch64: DGX Spark) every expert is computed on the GPU:
+# decoding passes take the resident path without a doorbell, as on ROCm, and the others the streamed GPU path; a graph needs every expert in VRAM.
+CPU_EXPERTS = platform.machine().lower() in ("x86_64", "amd64")
 COUNT_ON_GPU = "gpu_counts" not in os.environ.get("WGP_FN_DISABLE", "").split(",")  # doorbell-free passes count their routing on the device (else not at all)
 
 
@@ -362,7 +366,7 @@ class RoutedExperts(ExpertBank):
         return bool(self._resident_pass(device) and self.format.fused_pass(self, device, tokens, topk))
 
     def _resident_pass(self, device):
-        return ((DOORBELL and self.use_triton and self.format.doorbell(device) is not None or HIP and self.use_triton) and self.doorbell_free and self._residency is not None
+        return ((DOORBELL and self.use_triton and self.format.doorbell(device) is not None or (HIP or not CPU_EXPERTS) and self.use_triton) and self.doorbell_free and self._residency is not None
                 and self._residency().complete())
 
     def queue_forward(self, x, topk_ids, topk_weights, packed=None, meanwhile=None, fused=None):
@@ -380,15 +384,17 @@ class RoutedExperts(ExpertBank):
             # every expert in VRAM (experts.complete_residencies keys the graphs on it): the job would compute nothing and answer without a result
             output = torch.empty(tokens, self.hidden, dtype=torch.float32, device=x.device)
             topk_ids = topk_ids.contiguous()
+            # first: the residency's table, and with it the device counts, are made at its first use (on CPUs without CPU expert kernels, this pass can be the first)
+            pointers = self._pointers(x.device)
             # the routing the job would have counted, on the device: the placement still follows it (Residency.fold_counts)
             counts = self._residency().counter(self) if self.reports_usage and COUNT_ON_GPU else None
             if fused is not None:
-                self.format.gpu_forward(self, x, topk_ids, topk_weights.contiguous(), self._pointers(x.device), out=output, counts=counts, fused=fused)
+                self.format.gpu_forward(self, x, topk_ids, topk_weights.contiguous(), pointers, out=output, counts=counts, fused=fused)
                 if meanwhile is not None:
                     meanwhile()
                 return output
             mid = torch.empty(tokens * topk, self.intermediate, dtype=torch.float32, device=x.device)
-            self.format.gpu_forward(self, x, topk_ids, topk_weights.contiguous(), self._pointers(x.device), out=output, mid=mid)
+            self.format.gpu_forward(self, x, topk_ids, topk_weights.contiguous(), pointers, out=output, mid=mid)
             if counts is not None:
                 self.format.count_pairs(topk_ids, counts)
             if meanwhile is not None:
@@ -396,6 +402,15 @@ class RoutedExperts(ExpertBank):
             return output.to(dtype=x.dtype).reshape(shape)
         if fused is not None:
             raise RuntimeError("queue_forward: fused work asked of a pass that fused_pass() does not accept")
+        if not CPU_EXPERTS:
+            # no CPU expert kernels for this CPU: the GPU computes every expert, those without a GPU copy uploaded for the pass (host work: not in a graph)
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError(f"Experts out of VRAM cannot be computed on this CPU ({platform.machine()}: the CPU expert kernels are x86-64 only) inside a CUDA graph: "
+                                   "free memory so that the model's experts all fit in VRAM")
+            if meanwhile is not None:
+                meanwhile()
+            streamed = self._streamed_gpu_forward if self.use_triton else self._streamed_forward
+            return streamed(x, topk_ids, topk_weights).to(dtype=x.dtype).reshape(shape)
         if doorbell is not None:
             # the CPU works beside the GPU's experts of this layer: asked for first, its result joined after them
             kernels, function = doorbell
@@ -775,7 +790,7 @@ class RoutedExperts(ExpertBank):
         x = x.reshape(-1, self.hidden)
         tokens, topk = topk_ids.shape
         cuda = x.device.type == "cuda"
-        if cuda and self.streamed_pairs is not None and tokens * topk >= self.streamed_pairs:
+        if cuda and (self.streamed_pairs is not None and tokens * topk >= self.streamed_pairs or not CPU_EXPERTS):
             if not self.use_triton and self.reports_usage:
                 self.add_usage(topk_ids)
             streamed = self._streamed_gpu_forward if self.use_triton else self._streamed_forward

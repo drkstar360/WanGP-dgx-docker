@@ -1,0 +1,4 @@
+# The images copy only these files (the repository is mounted at run time): keep models, outputs and caches out of the build context
+*
+!requirements.txt
+!entrypoint.sh

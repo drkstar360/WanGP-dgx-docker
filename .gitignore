@@ -23,6 +23,7 @@ shared/gradio/wangp_image_editor/templates/component/index.js.map
 storage/
 samples/
 !.gitignore
+!.dockerignore
 !requirements.txt
 !/profiles/prism/.gitkeep
 .DS_Store
@@ -48,6 +49,11 @@ deepy_sessions/
 /user_skills/
 /envs.json
 /workspaces/
+# local notes (credentials): never committed
+/notes.txt
+# mmgp allocator libraries built at container start on Linux ARM (DGX Spark)
+/mmgp/allocator/*_linux_aarch64.so
+/shared/kernels/cpu_linear/cpu_linear_rows_linux_aarch64.so
 
 # Local engineering specifications and tests must never be committed.
 /specs/

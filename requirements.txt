@@ -61,10 +61,12 @@ segment-anything
 pymatting  # alpha matting of the background remover
 decord; sys_platform == "win32"
 # Same files as PyPI's decord 0.6.0 Linux wheel, whose metadata wrongly declares Python 3.6 only
-decord @ https://github.com/deepbeepmeep/kernels/releases/download/decord/decord-0.6.0%2Bwheeltag-py3-none-manylinux2010_x86_64.whl ; sys_platform == "linux"
+# x86_64 only: decord has no aarch64 wheel (DGX Spark / Linux ARM run without it)
+decord @ https://github.com/deepbeepmeep/kernels/releases/download/decord/decord-0.6.0%2Bwheeltag-py3-none-manylinux2010_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64"
 timm
 iopath>=0.1.10
-taichi
+# no aarch64 wheels: SCAIL pose rendering falls back to the CPU renderer on Linux ARM (DGX Spark)
+taichi; platform_machine != "aarch64"
 vector_quantize_pytorch==1.27.19 
 
 # 3D meshes (UV unwrapping, decimation, marching cubes)

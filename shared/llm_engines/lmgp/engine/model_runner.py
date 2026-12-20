@@ -307,6 +307,14 @@ class ModelRunner:
         torch.set_default_device(None if tuple(map(int, torch.__version__.split("+", 1)[0].split(".")[:2])) >= (2, 8) else "cpu")
         torch.set_default_dtype(default_dtype)
 
+    def _place_experts_for_capture(self):
+        """CPUs without the CPU expert kernels (mmgp.expert_compute.CPU_EXPERTS, x86-64 only: Linux aarch64 / DGX Spark): the graphs captured next compute every expert on the
+        GPU, so the model's experts are placed in VRAM first, beside its KV cache (on x86 the CPU computes those still out of VRAM until a later pass places them)."""
+        from mmgp import expert_compute, runtime
+        if expert_compute.CPU_EXPERTS or not any(isinstance(module, expert_compute.RoutedExperts) for module in self.model.modules()):
+            return
+        runtime.ensure_loaded(self.model)
+        runtime.place_experts(self.model)
 
     def ensure_runtime_ready(self):
         if self._suspended:
@@ -342,6 +350,7 @@ class ModelRunner:
             with allocator.pool_allocations(self._state_pool):  # suspend_runtime gives this state's VRAM back, its contents saved
                 self._prepare_model_sequence_state()
             if not self.enforce_eager:
+                self._place_experts_for_capture()
                 self.capture_cudagraph()
             self._register_graph_state()
             self._runtime_signature = self._get_graph_capture_signature()

@@ -662,6 +662,14 @@ This automated script will:
 
 **Supported GPUs:** RTX 40XX, RTX 30XX, RTX 20XX, GTX 16XX, GTX 10XX, Tesla V100, A100, H100, and more.
 
+**NVIDIA DGX Spark (GB10, ARM64) with Docker Compose:**
+
+```bash
+docker compose up --build     # then open http://<spark-ip>:7860
+```
+
+`docker-compose.yml` builds `Dockerfile.dgx-spark`: CUDA 13.0, PyTorch 2.10 (cu130, aarch64), SageAttention compiled for sm_121 and SparseGP. The mmgp memory allocators are built for ARM64 at the first start. As with the script above, this folder is mounted in the container, so models, LoRAs and outputs stay on the host. Put extra WanGP options in the `command` entry of `docker-compose.yml`. The x86_64-only kernel wheels (SageGP, WGPKernels, GGUF, Nunchaku, Flash Attention, decord) are not installed on ARM64.
+
 ## 📦 Installation
 
 See the [guided installation methods](#-quick-start), including **[WanGP Manager (Experimental, Windows)](#wangp-manager-experimental-windows)** and its permanent download link. The guides below cover manual installation and optional components.

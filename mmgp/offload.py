@@ -1094,10 +1094,27 @@ class _PinnedStager:
     each class is checked against the driver copy and classes that do not match keep the driver copy."""
 
     def __init__(self):
-        self.slots = [pinned.Buffer("staging", STAGING_CHUNK_SIZE) for _ in range(2)]
-        self.events, self.slot_no, self.checked_classes, self.enabled, self.helpers = [None, None], 0, {}, True, None
+        # each thread that stages (the main thread, the prefetch thread) has its own two slots and their events: shared, one thread could take the slot
+        # the other was still filling, or flip the slot number between the other's event and its record (AttributeError: 'NoneType' ... 'record')
+        self._local, self._pairs, self._pairs_lock = threading.local(), [], threading.Lock()
+        self.checked_classes, self.enabled, self.helpers = {}, True, None
         self.counts = [0, 0, 0] # bytes read directly by the drive, copied from RAM or the file cache, of them on several threads (verbose traces)
         self.copy_threads = _staging_copy_threads()
+
+    def _pair(self):
+        """This thread's slots: [two pinned buffers, their events, the slot in use]."""
+        pair = getattr(self._local, "pair", None)
+        if pair is None:
+            pair = self._local.pair = [[pinned.Buffer("staging", STAGING_CHUNK_SIZE) for _ in range(2)], [None, None], 0]
+            with self._pairs_lock:
+                self._pairs.append(pair)
+        return pair
+
+    @property
+    def slots(self):
+        """The pinned buffers of every thread's slots."""
+        with self._pairs_lock:
+            return [slot for pair in self._pairs for slot in pair[0]]
 
     def _memmove(self, dst, src, nbytes, parallel):
         offset = 0
@@ -1131,25 +1148,31 @@ class _PinnedStager:
         if self.helpers is not None:
             self.helpers.shutdown(wait=True)
             self.helpers = None
-        for slot in self.slots:
-            slot.release()
-        self.events = [None, None]
+        with self._pairs_lock:
+            for pair in self._pairs:
+                for slot in pair[0]:
+                    slot.release()
+                pair[1][:] = [None, None]
 
     def _acquire(self, nbytes):
-        slot_no = self.slot_no = self.slot_no ^ 1
-        if self.events[slot_no] is not None:
-            self.events[slot_no].synchronize()
-            self.events[slot_no] = None
+        pair = self._pair()
+        slot_no = pair[2] = pair[2] ^ 1
+        events = pair[1]
+        if events[slot_no] is not None:
+            events[slot_no].synchronize()
+            events[slot_no] = None
         with torch.inference_mode(False): # the slots are written by the main thread and the prefetch thread, whatever their inference mode
-            slot = self.slots[slot_no].get(nbytes) # exact multiples of STAGING_CHUNK_SIZE, an outgrown slot unlocked at the next quiet point
+            slot = pair[0][slot_no].get(nbytes) # exact multiples of STAGING_CHUNK_SIZE, an outgrown slot unlocked at the next quiet point
         if slot is None:
             self.enabled = False
             print("Unable to lock RAM for staged transfers, pageable weights will be copied with slower transfers")
         return slot
 
     def _release(self):
-        self.events[self.slot_no] = torch.cuda.Event()
-        self.events[self.slot_no].record()
+        pair = self._pair()
+        event = torch.cuda.Event()
+        event.record()
+        pair[1][pair[2]] = event
 
     def _copy_in(self, dst, src, nbytes, source, parallel, file=None, mapped=True):
         # nbytes from src to dst. In a checkpoint view, the segments a drive must read are read by it straight to dst (source:

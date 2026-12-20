@@ -2,8 +2,10 @@
 """Rebuilds the CPU linear libraries after a change to linear.cpp or ggml_x86_port.c: python -m shared.kernels.cpu_linear.build
 On Windows it builds cpu_linear_win_amd64.dll with MSVC (Visual Studio or Build Tools with the C++ workload), then cpu_linear_linux_x86_64.so
 in WSL when WSL is installed (CPU_LINEAR_WSL_PYTHON: the Python run there, python3 by default; CXX / CC: the compilers there). On Linux it
-builds the .so with g++ and gcc (AVX2/FMA/F16C), the C++ runtime linked statically: it needs glibc."""
+builds the .so with g++ and gcc (AVX2/FMA/F16C), the C++ runtime linked statically: it needs glibc. On other Linux CPUs (aarch64) it
+builds cpu_linear_rows_linux_<machine>.so, the reader of table rows alone (rows_portable.cpp)."""
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -31,6 +33,9 @@ def build_linux():
     for compiler in (cxx, cc):
         if shutil.which(compiler) is None:
             raise RuntimeError(f"{compiler} is required (C++17 / C11).")
+    machine = platform.machine().lower()
+    if machine not in ("x86_64", "amd64"):
+        return build_linux_rows(cxx, machine)
     target, flags = "cpu_linear_linux_x86_64.so", ["-O3", "-fPIC", "-fvisibility=hidden", "-mavx2", "-mfma", "-mf16c", "-pthread"]
     result = subprocess.run([cc, "-std=c11", "-c", *flags, "ggml_x86_port.c", "-o", "ggml_x86_port.o"], cwd=HERE)
     if result.returncode == 0:
@@ -43,6 +48,14 @@ def build_linux():
         versions = sorted({tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_([0-9.]+)", symbols)})
         if versions:
             print(f"{target} needs glibc {'.'.join(map(str, versions[-1]))} or newer")
+    return result.returncode, target
+
+
+def build_linux_rows(cxx, machine):
+    """Other CPUs (aarch64: DGX Spark): the reader of table rows alone (rows_portable.cpp), as the x86 kernels need AVX2."""
+    target = f"cpu_linear_rows_linux_{machine}.so"
+    result = subprocess.run([cxx, "-std=c++17", "-shared", "-O3", "-fPIC", "-fvisibility=hidden", "-pthread", "rows_portable.cpp", "-static-libstdc++",
+                             "-static-libgcc", "-s", "-o", target], cwd=HERE)
     return result.returncode, target
 
 
