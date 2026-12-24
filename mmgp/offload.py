@@ -5629,6 +5629,7 @@ class offload:
         self.vram_only = {} # block entry in VRAM -> its parameters whose private RAM was freed (_free_private_ram), copied back when it leaves
         self.in_place_called = None # the model of this object called last: a switch to another loaded one fills VRAM for it (_fill_vram)
         self.in_place_thread = None # the thread that runs its models: the only one that moves their blocks out of VRAM while they run
+        self.in_place_busy = set() # block entries between their hook's start and the end of their forward (loading or running): never moved out of VRAM then
         self.in_place_client = None # its memory_pressure client while it runs (_InPlaceDemotion)
         self.residency_class = 0 # memory_pressure: the objects of a lower class give their VRAM first (offload.all(residencyClass))
         self.pool_models = () # models whose streamed blocks enter the pinned pool (pinPool)
@@ -7864,8 +7865,8 @@ class offload:
             preloaded, moves = self.preloaded_blocks_per_model[model_id], {}
             for name in builtins.list(reversed(preloaded)):
                 entry = model_id + "/" + name
-                if not preloaded.get(name) or entry in self.in_place_views or not self.block_in_vram(model_id, name):
-                    continue
+                if not preloaded.get(name) or entry in self.in_place_views or entry in self.in_place_busy or not self.block_in_vram(model_id, name):
+                    continue # in_place_busy: the block loading or running (its forward under way), whatever its kind (not only the block loaded)
                 if running and (name == self.loaded_blocks[model_id] or entry in self.prefetch_futures or entry in self.inflight):
                     continue
                 # a block whose overflow buffers are still pinned is read in place from them, the others go to plain RAM (streamed when they run)
@@ -9491,6 +9492,19 @@ def {fname}(module, *args, **kwargs):
                     if self.auto_preload is not None: # after the last block of its towers, a model is between its passes
                         self.auto_preload.after_block(model_id, blocks_name)
             check_load_into_GPU_needed_module = check_load_into_GPU_needed_auto
+        if block_root:
+            check_load_into_GPU_needed_unguarded = check_load_into_GPU_needed_module
+            busy = self.in_place_busy
+            def check_load_into_GPU_needed_busy(module, *args, **kwargs):
+                # from its load (the move of a block read in place to VRAM: _check_in_place_rows) to the end of its forward, a demotion for VRAM short
+                # (_demote_to_reserved, called by an allocation inside them) must not move this block out of VRAM: its modules would then run on
+                # the RAM copies that gpu_unload_blocks puts back ("mat1 is on cuda:0, different from other tensors on cpu")
+                busy.add(entry_name)
+                try:
+                    return check_load_into_GPU_needed_unguarded(module, *args, **kwargs)
+                finally:
+                    busy.discard(entry_name)
+            check_load_into_GPU_needed_module = check_load_into_GPU_needed_busy
 
         setattr(target_module, "_mm_id", model_id)
         setattr(target_module, "_mm_manager", self)
