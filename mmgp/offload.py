@@ -8284,6 +8284,33 @@ class offload:
         if self.verboseLevel >= 1:
             tqdm.write(f"Model '{model_id}': block '{blocks_name}' called with {rows} rows (input {tuple(x.shape)}), moved from reserved RAM to VRAM ({self.blocks_of_modules_sizes[entry_name] / ONE_MB:.0f} MB)")
 
+    def _block_on_gpu(self, entry_name):
+        # every tensor of a block on the GPU (in VRAM, or a CUDA view of the reserved RAM it is read in place from)
+        return builtins.all(getattr(parent_module, n).is_cuda for parent_module, n, *_ in self.blocks_of_modules.get(entry_name, ()))
+
+    def _reload_stray_block(self, model_id, blocks_name, entry_name):
+        """Shared-memory GPU, a block at its call recorded as in VRAM (loaded, preloaded or read in place) while some of its tensors are RAM
+        copies (an inconsistency left by a move out of VRAM): its modules would fail ("mat1 is on cuda:0, different from other tensors on
+        cpu"). Its views are installed again if it is read in place, else it is loaded as a streamed block. The state is reported so that the
+        move that left it can be found."""
+        preloaded = self.preloaded_blocks_per_model[model_id]
+        stray = [f"{type(parent_module).__name__}.{n}" for parent_module, n, *_ in self.blocks_of_modules[entry_name] if not getattr(parent_module, n).is_cuda]
+        tqdm.write(f"[MMGP] '{entry_name}': recorded in VRAM but {len(stray)} of its tensors in RAM ({', '.join(stray[:3])}{', ...' if len(stray) > 3 else ''}; "
+                   f"preloaded={preloaded.get(blocks_name)!r}, loaded block={self.loaded_blocks[model_id]!r}, read in place={entry_name in self.in_place_views}, "
+                   f"spare views={entry_name in self.in_place_spare}, records={[record.state for record in self.in_place_records.get(entry_name, ())]}): loaded again")
+        views = self.in_place_views.get(entry_name)
+        if views is not None:
+            self._install_in_place(model_id, entry_name, views, True)
+            if self._block_on_gpu(entry_name):
+                return
+            self.in_place_spare[entry_name] = self.in_place_views.pop(entry_name) # kept if its buffers stay pinned (_free_block_ram)
+            self.in_place_watched.discard(entry_name)
+        preloaded.pop(blocks_name, None)
+        if self.loaded_blocks[model_id] == blocks_name:
+            self.loaded_blocks[model_id] = None # its record only: gpu_load_blocks would otherwise unload it before loading it
+        self.gpu_load_blocks(model_id, blocks_name)
+        self._relink(model_id)
+
     def _install_in_place(self, model_id, entry_name, views, preload):
         # the views of a block read in place (_map_in_place), and the GPU copies of its LoRAs, as copy_block installs transferred tensors
         model = self.models[model_id]
@@ -9731,6 +9758,8 @@ def {fname}(module, *args, **kwargs):
                     self.empty_cache_if_needed()
             elif blocks_name != self.loaded_blocks[model_id] and blocks_name not in self.preloaded_blocks_per_model[model_id] and blocks_name != self.cpu_blocks.get(model_id):
                 self.gpu_load_blocks(model_id, blocks_name)
+            elif self.in_place and block_root and blocks_name != self.cpu_blocks.get(model_id) and not torch.cuda.is_current_stream_capturing() and not self._block_on_gpu(entry_name):
+                self._reload_stray_block(model_id, blocks_name, entry_name) # shared-memory GPU: recorded in VRAM, its weights in RAM
             # if qint4quantization and dtype !=None:
             #     args, kwargs = self.move_args_to_gpu(dtype, *args, **kwargs)
 

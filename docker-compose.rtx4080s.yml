@@ -1,0 +1,54 @@
+# WanGP on this desktop: Windows 11, Docker Desktop (WSL2 backend), RTX 4080 SUPER 16 GB, Ryzen 9 9950X, 64 GB RAM.
+#
+#   docker compose -f docker-compose.rtx4080s.yml up --build    # first run: builds the image (prebuilt wheels, no compiling)
+#   open http://localhost:7860
+#
+# The repository is mounted on /workspace: code, settings, models (ckpts/), LoRAs and outputs all stay in this folder.
+# Windows folders reach the container through Docker Desktop's file share, where WanGP's Direct Checkpoint Reads are
+# disabled, so loading multi-GB weights is slower than from a Docker volume. Copying ckpts/ from another machine
+# (e.g. the DGX Spark) into this folder is enough to avoid downloading the models again.
+# The container's caches go to .docker-data/ in this folder (ignored by git and by the image build).
+#
+# RAM: the container gets what WSL2 is given in %UserProfile%\.wslconfig ([wsl2] memory=..., processors=...).
+# Run `wsl --shutdown` after changing it. Pinned memory (reserved RAM) counts against that limit.
+#
+# Extra WanGP options go in `command` (see docs/CLI.md). Attention is picked automatically (SageGP is installed).
+
+name: wangp-rtx4080s
+
+services:
+  wangp:
+    build:
+      context: .
+      dockerfile: Dockerfile.rtx4080s
+      args:
+        CUDA_ARCHITECTURES: "8.9"   # RTX 4080 SUPER (Ada Lovelace)
+    image: wangp:rtx4080s
+    platform: linux/amd64
+    container_name: wangp-rtx4080s
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WANGP_PORT:-7860}:7860"   # this PC only; use "${WANGP_PORT:-7860}:7860" to open it to the LAN / phone
+    volumes:
+      - ./:/workspace
+      - ./.docker-data/cache:/home/user/.cache     # Hugging Face, torch, numba, matplotlib caches
+      - ./.docker-data/triton:/home/user/.triton   # compiled Triton kernels for sm_89
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    stdin_open: true
+    tty: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Empty: memory profile and reserved RAM come from the web UI (Configuration), whose defaults (Profile 4, 60% of the RAM
+    # WSL2 was given) suit 16 GB of VRAM. Options given here override the UI at every start, e.g. ["--profile", "0"].
+    command: []
