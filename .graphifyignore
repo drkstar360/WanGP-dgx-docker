@@ -1,0 +1,61 @@
+# graphify: a code knowledge graph of WanGP (gitignore syntax). .gitignore applies as well: ckpts/, loras/,
+# outputs/, finetunes/, settings/, workspaces/, caches and the other local data are already left out by it.
+
+# graphify's own output
+graphify-out/
+
+# vendored third-party code
+shared/apps/lib/
+shared/gradio/vendor/
+postprocessing/prismaudio/vendor/
+**/_vendor/
+**/third_party/
+*.min.js
+# compiled Gradio custom components (Svelte build output: one bundle of tens of thousands of lines)
+shared/gradio/*/templates/
+*.map
+
+# data and configuration rather than code: model definitions, presets, model configs
+*.json
+defaults/
+profiles/
+models/**/*.yaml
+models/**/*.yml
+
+# media
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.svg
+*.ico
+*.mp3
+*.wav
+*.flac
+*.mp4
+*.webm
+
+# binaries and compiled kernels
+*.so
+*.dll
+*.pyd
+*.dylib
+*.fatbin
+*.cubin
+*.sft
+ffmpeg_bins/
+manager/src-tauri/target/
+
+# licenses and notices
+LICENSE*
+*LICENSE*.txt
+NOTICE*
+THIRD_PARTY*
+
+# code only: docs, notes and HTML templates left out (graphify would run an LLM pass over them)
+*.md
+*.txt
+*.html
+*.rst
+*.pdf

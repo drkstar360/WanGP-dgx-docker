@@ -25,6 +25,7 @@ storage/
 samples/
 !.gitignore
 !.dockerignore
+!.graphifyignore
 !requirements.txt
 !/profiles/prism/.gitkeep
 .DS_Store
@@ -75,3 +76,4 @@ postprocessing/seedvc/
 !.github/
 !.github/workflows/
 !.github/workflows/manager-catalog.yml
+graphify-out/
