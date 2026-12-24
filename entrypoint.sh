@@ -47,6 +47,8 @@ echo "🖥️  CUDA Device Files:"
 if ls /dev/nvidia* >/dev/null 2>&1; then
     echo "✅ NVIDIA device files found:"
     ls -la /dev/nvidia* 2>/dev/null
+elif [ -e /dev/dxg ]; then
+    echo "✅ WSL2 GPU device found (/dev/dxg: Docker Desktop on Windows gives the GPU through it, not /dev/nvidia*)"
 else
     echo "❌ No NVIDIA device files found - Docker may not have GPU access"
 fi
@@ -95,7 +97,7 @@ echo ""
 echo "🩺 Common Issue Diagnostics:"
 
 # Check if running with proper Docker flags
-if [ ! -e /dev/nvidia0 ] && [ ! -e /dev/nvidiactl ]; then
+if [ ! -e /dev/nvidia0 ] && [ ! -e /dev/nvidiactl ] && [ ! -e /dev/dxg ]; then
     echo "❌ No NVIDIA device nodes - container likely missing --gpus all or --runtime=nvidia"
 fi
 
