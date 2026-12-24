@@ -121,12 +121,30 @@ for dir in ckpts; do
     fi
 done
 
-# The mmgp VRAM / RAM allocators ship prebuilt for x86_64 only: build them for this CPU (aarch64 on DGX Spark) when missing.
+# The mmgp VRAM / RAM allocators ship prebuilt for x86_64 only: build them for this CPU (aarch64 on DGX Spark) when missing, and again
+# when a git pull brought newer C++ sources: the libraries live in the mounted repo and outlive updates.
 PYTHON_BIN="${PYTHON:-python3}"
 ARCH=$(uname -m)
-if [ -f mmgp/allocator/build.py ] && [ ! -f "mmgp/allocator/vmm_alloc_linux_${ARCH}.so" ]; then
-    echo "🔨 Building the mmgp allocator libraries for ${ARCH}..."
+ALLOCATOR_LIB="mmgp/allocator/vmm_alloc_linux_${ARCH}.so"
+ALLOCATOR_STALE=""
+if [ "${ARCH}" != "x86_64" ] && [ -f mmgp/allocator/build.py ]; then
+    if [ ! -f "${ALLOCATOR_LIB}" ]; then
+        ALLOCATOR_STALE="missing"
+    elif [ -n "$(find mmgp/allocator -maxdepth 1 \( -name '*.cpp' -o -name '*.h' -o -name build.py \) -newer "${ALLOCATOR_LIB}" -print -quit)" ]; then
+        ALLOCATOR_STALE="sources updated"
+    fi
+fi
+if [ -n "${ALLOCATOR_STALE}" ]; then
+    echo "🔨 Building the mmgp allocator libraries for ${ARCH} (${ALLOCATOR_STALE})..."
+    # the build also writes mmgp/_graph_trace.abi3.so, a file of the repo (x86_64): kept as it is, so that git pull still applies (mmgp falls back to its Python trace)
+    GRAPH_TRACE_KEEP=""
+    if [ -f mmgp/_graph_trace.abi3.so ]; then
+        GRAPH_TRACE_KEEP=$(mktemp) && cp -p mmgp/_graph_trace.abi3.so "${GRAPH_TRACE_KEEP}"
+    fi
     su -p user -c "${PYTHON_BIN} -m mmgp.allocator.build" || echo "⚠️  mmgp allocator build failed: PyTorch's allocator will be used"
+    if [ -n "${GRAPH_TRACE_KEEP}" ]; then
+        cp -p "${GRAPH_TRACE_KEEP}" mmgp/_graph_trace.abi3.so && rm -f "${GRAPH_TRACE_KEEP}"
+    fi
 fi
 # The CPU linear kernels are x86 (AVX2) only: on other CPUs, build the reader of n-gram table rows that Qwen4 / Deepy need.
 if [ "${ARCH}" != "x86_64" ] && [ -f shared/kernels/cpu_linear/rows_portable.cpp ] && [ ! -f "shared/kernels/cpu_linear/cpu_linear_rows_linux_${ARCH}.so" ]; then
