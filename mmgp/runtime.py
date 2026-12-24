@@ -334,7 +334,24 @@ def weights_resident(module):
         prefix = model_id + "/" + ("" if module is model else next(name for name, m in model.named_modules() if m is module) + ".")
         blocks = names[(model_id, id(module))] = [name[len(model_id) + 1:] for name, size in manager.blocks_of_modules_sizes.items() if size and name.startswith(prefix)]
     preloaded = manager.preloaded_blocks_per_model[model_id]
-    return all(name in preloaded for name in blocks)
+    return all(name in preloaded for name in blocks) and _experts_resident(manager, model_id)
+
+
+def experts_resident(module):
+    """Whether a graph may record the expert banks of a managed model now: always on CPUs with the CPU expert kernels (expert_compute.CPU_EXPERTS,
+    x86-64), which compute the experts out of VRAM inside a graph; elsewhere (Linux aarch64 / DGX Spark) only while every expert has its GPU copy,
+    the GPU computing those without one through host work that a graph cannot hold. Pressure may move experts out of VRAM between passes (a model
+    parked, then resumed): such a pass runs eagerly, and the graphs record again once the residency is complete. Unmanaged modules: True."""
+    owner = _owner(module)
+    return owner is None or _experts_resident(*owner)
+
+
+def _experts_resident(manager, model_id):
+    from . import expert_compute
+    if expert_compute.CPU_EXPERTS:
+        return True
+    residency = manager.expert_residency.get(model_id)
+    return residency is None or residency.complete()
 
 
 def _running():
