@@ -28,6 +28,12 @@ ARG SAGE_REPO=https://github.com/thu-ml/SageAttention.git
 ARG SAGE_REF=main
 # SparseGP (Sol3 / Sparge attention) is a pure Python wheel with packed DGX Spark (sm_121) kernels
 ARG SPARSEGP_WHEEL=https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl
+# GGUF llama.cpp CUDA kernels (Deepy / Prompt Enhancer fast paths, NVFP4 routed experts): the releases have x86_64 wheels only,
+# so the release's source zip is compiled here for CUDA_ARCHITECTURES. Keep in step with "kernels/gguf" of setup_config.json.
+# 1: build them; 0: skip (WanGP warns "GGUF kernels are missing" and uses its slower paths)
+ARG INSTALL_GGUF=1
+ARG GGUF_VERSION=1.0.34
+ARG GGUF_SOURCE_SHA256=62b96bbd6103b9cd43456cd05e69733316e85af6401d87d2452b3a741b1b1212
 ARG MAX_JOBS=8
 # UID of the user the app runs as: match the owner of the repository mounted on /workspace
 ARG USER_UID=1000
@@ -71,6 +77,25 @@ RUN --mount=type=cache,target=/root/.cache/uv if [ "${INSTALL_SAGE}" = "1" ]; th
             uv pip install --no-build-isolation --constraint /opt/torch-constraints.txt . \
          || echo "!!!!! WARNING: SageAttention failed to build for ${CUDA_ARCHITECTURES}: WanGP will use PyTorch SDPA attention !!!!!") && \
         cd / && rm -rf /tmp/sageattention; \
+    fi
+
+# GGUF kernels for sm_121 from the release's source: TORCH_CUDA_ARCH_LIST limits the build to the Spark (sm_121, and sm_121a for the
+# routed IQ / NVFP4 expert library). The _attention extension links libcuda: the toolkit's stub here, the driver's at run time.
+RUN if [ "${INSTALL_GGUF}" = "1" ]; then \
+        set -e; \
+        mkdir -p /tmp/gguf && cd /tmp/gguf && \
+        curl -fsSL -o src.zip https://github.com/deepbeepmeep/kernels/releases/download/gguf-v${GGUF_VERSION}/llamacpp-gguf-cuda-${GGUF_VERSION}-source.zip && \
+        echo "${GGUF_SOURCE_SHA256}  src.zip" | sha256sum -c - && \
+        python -m zipfile -e src.zip . && \
+        cd llamacpp-gguf-cuda-${GGUF_VERSION} && \
+        ((TORCH_CUDA_ARCH_LIST="${CUDA_ARCHITECTURES}" CUDA_HOME=/usr/local/cuda MAX_JOBS=${MAX_JOBS} \
+          LLAMACPP_GGUF_CUDA_NVCC_THREADS=2 LLAMACPP_GGUF_CUDA_LIB_DIRS=/usr/local/cuda/lib64/stubs \
+          LLAMACPP_GGUF_CUDA_VERSION_SUFFIX="+cu130sm$(echo ${CUDA_ARCHITECTURES} | tr -d '.' | tr ' ;' '__')" \
+              pip wheel . --no-build-isolation --no-deps -w /tmp/gguf/dist && \
+          uv pip install --no-deps /tmp/gguf/dist/llamacpp_gguf_cuda-*.whl && \
+          python -c "from importlib.metadata import version; print('GGUF kernels', version('llamacpp-gguf-cuda'))") \
+         || echo "!!!!! WARNING: GGUF kernels failed to build for ${CUDA_ARCHITECTURES}: Deepy and the Prompt Enhancer will use slower paths !!!!!") && \
+        cd / && rm -rf /tmp/gguf; \
     fi
 
 # Triton compiles for sm_121 with the CUDA 13 ptxas of this image (older bundled ptxas versions cannot target it)
