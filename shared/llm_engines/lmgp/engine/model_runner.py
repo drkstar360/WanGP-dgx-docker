@@ -79,8 +79,10 @@ class _DraftStage:
 
     def replay(self):
         buffers = self.buffers
-        with cuda_graphs.scope(gated=False):
-            cuda_graphs.run(self.model.mtp, buffers["input_ids"], buffers["positions"], buffers["hidden_states"], buffers["outputs"], buffers["logits"], buffers["next_token"], owner=self.model, method="lm_engine_graph_forward")
+        from mmgp import runtime
+        with cuda_graphs.scope(gated=False):  # eager while experts are out of VRAM on a CPU without the CPU expert kernels (runtime.experts_resident)
+            cuda_graphs.run(self.model.mtp, buffers["input_ids"], buffers["positions"], buffers["hidden_states"], buffers["outputs"], buffers["logits"], buffers["next_token"], owner=self.model, method="lm_engine_graph_forward",
+                            enabled=runtime.experts_resident(self.model))
 
 
 def _decode_step(model, words, input_ids, positions, slot_mapping, context_lens, overlay_mapping, overlay_base, ring_start, outputs, logits, token, draft_features):
@@ -2493,7 +2495,9 @@ class ModelRunner:
         prefetch = getattr(self.model, "lm_engine_prefetch", None) if _DRAFT_PREFETCH else None
         recent = seq.token_ids[-8:]
         first, offset = len(recent) - 1, len(seq.token_ids) - len(recent)
-        if threshold <= 0.0 and _GPU_CHAIN and (rejection_sampling or getattr(self.model, "_lm_engine_greedy_gpu_chain", False)):
+        from mmgp import runtime
+        if threshold <= 0.0 and _GPU_CHAIN and (rejection_sampling or getattr(self.model, "_lm_engine_greedy_gpu_chain", False)) and runtime.experts_resident(self.model):
+            # (experts_resident: the chain records the drafter's passes in a CUDA graph, which experts out of VRAM cannot be part of on CPUs without CPU expert kernels)
             # no confidence gate: the window's drafts in one graph, the host waits for none of them. A model reading n-gram rows (lm_engine_prefetch) has the row of the
             # window's known token read ahead; its drafts' rows are read by the verification (Qwen4 greedy, RTX 5090, warm: 6.2 -> ms per step, see _lm_engine_greedy_gpu_chain)
             if prefetch is not None:
