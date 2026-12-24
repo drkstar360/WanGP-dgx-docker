@@ -111,6 +111,14 @@ if ls /dev/nvidia* >/dev/null 2>&1; then
     fi
 fi
 
+# A Docker volume mounted over a folder of the repository (e.g. ckpts/) starts out owned by root: give it to the app user.
+for dir in ckpts; do
+    if [ -d "$dir" ] && [ "$(stat -c %u "$dir")" = "0" ] && id -u user >/dev/null 2>&1; then
+        echo "🔑 Giving ${dir}/ to the app user"
+        chown user:user "$dir"
+    fi
+done
+
 # The mmgp VRAM / RAM allocators ship prebuilt for x86_64 only: build them for this CPU (aarch64 on DGX Spark) when missing.
 PYTHON_BIN="${PYTHON:-python3}"
 ARCH=$(uname -m)

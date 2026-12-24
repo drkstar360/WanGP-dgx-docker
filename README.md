@@ -694,6 +694,14 @@ docker compose up --build     # then open http://<spark-ip>:7860
 
 `docker-compose.yml` builds `Dockerfile.dgx-spark`: CUDA 13.0, PyTorch 2.10 (cu130, aarch64), SageAttention and the GGUF kernels (from the release's source, for Deepy and the Prompt Enhancer) compiled for sm_121, and SparseGP. The mmgp memory allocators are built for ARM64 at the first start. As with the script above, this folder is mounted in the container, so models, LoRAs and outputs stay on the host. Put extra WanGP options in the `command` entry of `docker-compose.yml`. The x86_64-only kernel wheels (SageGP, WGPKernels, Nunchaku, Flash Attention, decord) are not installed on ARM64. Build with `--build-arg INSTALL_GGUF=0` to skip the GGUF kernels (a long compile).
 
+**Windows desktop with an RTX 40XX (Docker Desktop, WSL2) with Docker Compose:**
+
+```bash
+docker compose -f docker-compose.rtx4080s.yml up --build     # then open http://localhost:7860
+```
+
+`docker-compose.rtx4080s.yml` builds `Dockerfile.rtx4080s`: CUDA 13.0, PyTorch 2.10 (cu130) and the prebuilt x86_64 kernel wheels of the RTX 40XX profile (SageGP, SparseGP, Flash Attention, WGPKernels, Nunchaku, GGUF). This folder is mounted in the container, models (`ckpts/`) included: copy `ckpts/` from another machine into it to avoid downloading them again. Loading weights from a Windows drive through Docker Desktop is slower than from a Docker volume. The RAM the container can use is set in `%UserProfile%\.wslconfig`. For another RTX 40XX card, change only the name; for another generation, set `CUDA_ARCHITECTURES` (e.g. `8.6` for RTX 30XX, `12.0` for RTX 50XX).
+
 ## 📦 Installation
 
 See the [guided installation methods](#-quick-start), including **[WanGP Manager (Experimental, Windows)](#wangp-manager-experimental-windows)** and its permanent download link. The guides below cover manual installation and optional components.

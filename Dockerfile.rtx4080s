@@ -1,0 +1,84 @@
+# syntax=docker/dockerfile:1
+#
+# WanGP for a Windows 11 desktop with an RTX 4080 SUPER (Ada, sm_89, 16 GB) under Docker Desktop (WSL2, linux/amd64).
+# Built and started by docker-compose.rtx4080s.yml: docker compose -f docker-compose.rtx4080s.yml up --build
+#
+# Same stack as the "RTX_40" profile of setup_config.json: Python 3.11, PyTorch 2.10 + CUDA 13.0, Triton 3.6,
+# SageGP 1.0.6, SparseGP, Flash Attention 2.8, WGPKernels, Nunchaku and the GGUF kernels, all from prebuilt
+# x86_64 wheels (nothing is compiled, unlike Dockerfile.dgx-spark).
+
+ARG CUDA_IMAGE=nvidia/cuda:13.0.2-cudnn-devel-ubuntu24.04
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
+
+FROM ${UV_IMAGE} AS uv
+
+FROM ${CUDA_IMAGE}
+
+# 8.9 = Ada Lovelace (RTX 40XX): used by Triton / torch.compile and any CUDA extension built at run time
+ARG CUDA_ARCHITECTURES="8.9"
+ARG PYTHON_VERSION=3.11
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
+ARG TORCH_VERSION=2.10.0
+ARG TORCHVISION_VERSION=0.25.0
+ARG TORCHAUDIO_VERSION=2.10.0
+ARG TORCHCODEC_VERSION=0.10.0
+# Kernel wheels: the "linux" entries of setup_config.json (components sage/v220_cu13, sparge/sparsegp, flash/v210,
+# kernels/wgpkernels, kernels/nunchaku_cu13, kernels/gguf). Update them here when setup_config.json moves on.
+ARG SAGEGP_WHEEL=https://github.com/deepbeepmeep/SageGP/releases/download/v1.0.6/sagegp-1.0.6+cu130torch2.10.0andhigher-cp310-abi3-linux_x86_64.whl
+ARG SPARSEGP_WHEEL=https://github.com/deepbeepmeep/SparseGP/releases/download/v1.2.2/sparsegp-1.2.2-py3-none-any.whl
+ARG FLASH_WHEEL=https://github.com/deepbeepmeep/kernels/releases/download/Flash2/flash_attn-2.8.3%2Bcu130torch2.10-cp311-cp311-linux_x86_64.whl
+ARG WGPKERNELS_WHEEL=https://github.com/deepbeepmeep/WGPKernels/releases/download/v1.8.0/wgpkernels-1.8.0%2Bcu130-py3-none-linux_x86_64.whl
+ARG NUNCHAKU_WHEEL=https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp311-cp311-linux_x86_64.whl
+ARG GGUF_WHEEL=https://github.com/deepbeepmeep/kernels/releases/download/gguf-v1.0.34/llamacpp_gguf_cuda-1.0.34%2Btorch210cu130py311-cp311-cp311-linux_x86_64.whl
+# UID of the user the app runs as (Docker Desktop bind mounts of Windows folders are writable by any UID)
+ARG USER_UID=1000
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        git wget curl ca-certificates build-essential cmake ninja-build pkg-config \
+        libgl1 libglib2.0-0 libsndfile1 libportaudio2 ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=uv /uv /usr/local/bin/uv
+
+# Python from uv (Ubuntu 24.04 ships 3.12; WanGP's recommended version is 3.11), in a virtual environment readable by the app user
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_LINK_MODE=copy \
+    UV_HTTP_TIMEOUT=300 \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHON=/opt/venv/bin/python
+RUN --mount=type=cache,target=/root/.cache/uv uv venv --python ${PYTHON_VERSION} /opt/venv && \
+    uv pip install --upgrade pip setuptools wheel ninja packaging
+
+# PyTorch first, so that requirements.txt keeps this build (constraints without the +cu130 suffix match the installed wheels).
+# torchcodec from the PyTorch index too: its CUDA 13 build, rather than PyPI's CPU-only one.
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install torch==${TORCH_VERSION} torchvision==${TORCHVISION_VERSION} torchaudio==${TORCHAUDIO_VERSION} \
+        torchcodec==${TORCHCODEC_VERSION} --index-url ${TORCH_INDEX} && \
+    uv pip install "triton>=3.6,<3.7" && \
+    printf 'torch==%s\ntorchvision==%s\ntorchaudio==%s\ntorchcodec==%s\n' ${TORCH_VERSION} ${TORCHVISION_VERSION} ${TORCHAUDIO_VERSION} ${TORCHCODEC_VERSION} > /opt/torch-constraints.txt
+
+COPY requirements.txt /tmp/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install -r /tmp/requirements.txt --constraint /opt/torch-constraints.txt
+
+# Attention and kernel wheels (prebuilt for x86_64 / CUDA 13 / PyTorch 2.10 / Python 3.11)
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install --constraint /opt/torch-constraints.txt \
+        ${SAGEGP_WHEEL} ${SPARSEGP_WHEEL} ${FLASH_WHEEL} && \
+    uv pip install --no-deps ${WGPKERNELS_WHEEL} ${NUNCHAKU_WHEEL} ${GGUF_WHEEL}
+
+ENV TORCH_CUDA_ARCH_LIST=${CUDA_ARCHITECTURES}
+
+RUN (id -u ${USER_UID} >/dev/null 2>&1 && userdel -r "$(id -nu ${USER_UID})" || true) && \
+    useradd -u ${USER_UID} -ms /bin/bash user && \
+    mkdir -p /workspace /home/user/.cache /home/user/.triton && \
+    chown -R user:user /workspace /home/user
+
+WORKDIR /workspace
+COPY entrypoint.sh /usr/local/bin/wangp-entrypoint.sh
+# strip the CRs of a Windows checkout (core.autocrlf): bash cannot run a script with CRLF line endings
+RUN sed -i 's/\r$//' /usr/local/bin/wangp-entrypoint.sh && chmod +x /usr/local/bin/wangp-entrypoint.sh
+
+EXPOSE 7860
+ENTRYPOINT ["/usr/local/bin/wangp-entrypoint.sh"]
