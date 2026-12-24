@@ -23,3 +23,31 @@ def install():
     # blocks imports these helpers by value; update both references.
     blocks.get_render_context = context.get_render_context = get_render_context
     blocks.set_render_context = context.set_render_context = set_render_context
+    _install_load_events_snapshot()
+
+
+class _BlocksSnapshot:
+    """A BlocksConfig whose blocks are a copy taken at once: everything else, read or written, goes to the config itself."""
+    def __init__(self, config):
+        object.__setattr__(self, "_config", config)
+        object.__setattr__(self, "blocks", config.blocks.copy())  # a C-level copy, atomic under the GIL
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._config, name, value)
+
+
+def _install_load_events_snapshot():
+    # A gr.render (the Self Refiner rules) walks the session's blocks in attach_load_events while layouts built in callbacks on other threads
+    # (model switches, the API) add to them: "dictionary changed size during iteration" (Gradio 5.29 to 6.16). It walks a copy instead.
+    original = getattr(blocks.BlocksConfig, "attach_load_events", None)
+    if original is None or getattr(original, "_wangp_snapshot", False):
+        return
+
+    def attach_load_events(self, rendered_in=None):
+        return original(_BlocksSnapshot(self), rendered_in)
+
+    attach_load_events._wangp_snapshot = True
+    blocks.BlocksConfig.attach_load_events = attach_load_events
