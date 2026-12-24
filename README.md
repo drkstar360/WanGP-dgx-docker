@@ -668,7 +668,7 @@ This automated script will:
 docker compose up --build     # then open http://<spark-ip>:7860
 ```
 
-`docker-compose.yml` builds `Dockerfile.dgx-spark`: CUDA 13.0, PyTorch 2.10 (cu130, aarch64), SageAttention compiled for sm_121 and SparseGP. The mmgp memory allocators are built for ARM64 at the first start. As with the script above, this folder is mounted in the container, so models, LoRAs and outputs stay on the host. Put extra WanGP options in the `command` entry of `docker-compose.yml`. The x86_64-only kernel wheels (SageGP, WGPKernels, GGUF, Nunchaku, Flash Attention, decord) are not installed on ARM64.
+`docker-compose.yml` builds `Dockerfile.dgx-spark`: CUDA 13.0, PyTorch 2.10 (cu130, aarch64), SageAttention and the GGUF kernels (from the release's source, for Deepy and the Prompt Enhancer) compiled for sm_121, and SparseGP. The mmgp memory allocators are built for ARM64 at the first start. As with the script above, this folder is mounted in the container, so models, LoRAs and outputs stay on the host. Put extra WanGP options in the `command` entry of `docker-compose.yml`. The x86_64-only kernel wheels (SageGP, WGPKernels, Nunchaku, Flash Attention, decord) are not installed on ARM64. Build with `--build-arg INSTALL_GGUF=0` to skip the GGUF kernels (a long compile).
 
 ## 📦 Installation
 
