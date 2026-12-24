@@ -114,6 +114,7 @@ _key_providers = []
 _scoped_key_providers = []  # provider(graphs) -> hashable: a state of one model, part of its own graphs' keys only (register_key(scoped=True))
 _gates = []
 _eager_checks = []  # register_eager
+_scoped_eager_checks = []  # register_eager(scoped=True)
 _PENDING = object()
 _reported = set()
 _capture_setups = []
@@ -533,11 +534,14 @@ def register_key(provider, scoped=False):
         providers.append(provider)
 
 
-def register_eager(check):
+def register_eager(check, scoped=False):
     """check() -> True when the current block calls must run eagerly, neither captured nor replayed (e.g. a denoising step that uses a
-    kernel option once): checked at each block call, so keep it cheap."""
-    if check not in _eager_checks:
-        _eager_checks.append(check)
+    kernel option once): checked at each block call, so keep it cheap.
+    scoped: check(graphs) -> True when the blocks of one model must run eagerly (graphs: its BlockGraphs, as register_key(scoped=True)
+    gives them), e.g. while part of its experts is out of VRAM on a CPU that cannot compute them inside a graph."""
+    checks = _scoped_eager_checks if scoped else _eager_checks
+    if check not in checks:
+        checks.append(check)
 
 
 def register_gate(gate):
@@ -2006,7 +2010,7 @@ class BlockGraphs:
             if diagnostics.enabled:
                 diagnostics.graph(self.name, module, "eager", "Eager only - weight placement pending")
             return forward(*args, **kwargs)
-        if any(check() for check in _eager_checks):  # its blocks capture at the next step
+        if any(check() for check in _eager_checks) or any(check(self) for check in _scoped_eager_checks):  # its blocks capture at the next step
             if diagnostics.enabled:
                 diagnostics.graph(self.name, module, "eager", "Eager only - registered eager check")
             return forward(*args, **kwargs)

@@ -648,6 +648,21 @@ def complete_residencies(graphs):
 cuda_graphs.register_key(complete_residencies, scoped=True)
 
 
+def incomplete_without_cpu_experts(graphs):
+    """Scoped eager check (cuda_graphs.register_eager(scoped=True)): on CPUs without the CPU expert kernels (expert_compute.CPU_EXPERTS, x86-64
+    only: Linux aarch64 / DGX Spark), a graph can hold a model's experts only while every one has its GPU copy, the GPU computing the others
+    through host work. While pressure keeps some out of VRAM (a model resumed after another one took their memory), its blocks run eagerly,
+    and capture again once its residency is complete. Always False on x86-64."""
+    from . import expert_compute
+    if expert_compute.CPU_EXPERTS:
+        return False
+    manager = None if graphs.manager is None else graphs.manager()
+    return any(not residency.complete() for residency in _residencies if residency.model_id == graphs.name and residency.manager() is manager)
+
+
+cuda_graphs.register_eager(incomplete_without_cpu_experts, scoped=True)
+
+
 class Residency:
     def __init__(self, manager, model_id, expert_banks, budget, dynamic):
         self.manager = weakref.ref(manager)
